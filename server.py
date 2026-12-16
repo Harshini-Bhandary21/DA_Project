@@ -16,10 +16,7 @@ from sklearn.metrics import accuracy_score, f1_score, mean_squared_error, r2_sco
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-import chatbot as C
 import datalib as core
-import expert as E
-import search_algos as S
 from impact import gain_model, scenario
 from live_routes import bp as live_bp
 from ml_routes import bp as ml_bp
@@ -60,122 +57,170 @@ def meta():
               "live": core.RAW_LIVE.exists(), "live_age_h": core.live_age_hours(), "auto_sync": AUTO_SYNC_HOURS})
 
 
-WAREHOUSE_DB = Path(__file__).resolve().parent / "datawarehouse" / "health_data_warehouse.sqlite"
+import psycopg2
+from psycopg2.extras import RealDictCursor
+
+DW_PG = dict(host="localhost", port=5434, dbname="postgres", user="postgres", password="dw123", connect_timeout=3)
+SRC_PG = dict(host="localhost", port=5433, dbname="postgres", user="postgres", password="source123", connect_timeout=3)
 
 
 def warehouse_db():
-    connection = sqlite3.connect(str(WAREHOUSE_DB))
-    connection.row_factory = sqlite3.Row
-    return connection
+    return psycopg2.connect(**DW_PG)
+
+
+def source_db_conn():
+    return psycopg2.connect(**SRC_PG)
+
+
+def _clean_rows(rows):
+    out = []
+    for r in rows:
+        d = {}
+        for k, v in dict(r).items():
+            d[k] = float(v) if hasattr(v, "as_tuple") else v
+        out.append(d)
+    return out
 
 
 @app.get("/api/warehouse/summary")
 def warehouse_summary():
-    connection = warehouse_db()
     try:
-        summary = connection.execute("""
-            SELECT
-                (SELECT COUNT(*) FROM dim_country) AS countries,
-                (SELECT COUNT(*) FROM dim_year) AS years,
-                (SELECT MIN(calendar_year) FROM dim_year) AS year_min,
-                (SELECT MAX(calendar_year) FROM dim_year) AS year_max,
-                (SELECT COUNT(*) FROM dim_indicator) AS indicators,
-                (SELECT COUNT(*) FROM fact_health_indicator) AS facts,
-                SUM(CASE WHEN observation_status = 'observed' THEN 1 ELSE 0 END) AS observed,
-                SUM(CASE WHEN observation_status = 'missing' THEN 1 ELSE 0 END) AS missing
-            FROM fact_health_indicator
-        """).fetchone()
-        return J(dict(summary))
+        connection = warehouse_db()
+    except Exception as e:
+        return J({"error": f"Docker warehouse_db (port 5434) unavailable: {e}"}, 503)
+    try:
+        with connection.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""
+                SELECT
+                    (SELECT COUNT(*) FROM dim_country) AS countries,
+                    (SELECT COUNT(*) FROM dim_year) AS years,
+                    (SELECT MIN(year) FROM dim_year) AS year_min,
+                    (SELECT MAX(year) FROM dim_year) AS year_max,
+                    (SELECT COUNT(*) FROM dim_region) AS regions,
+                    (SELECT COUNT(*) FROM dim_income_group) AS income_groups,
+                    (SELECT COUNT(*) FROM fact_health_metrics) AS facts,
+                    (SELECT COUNT(*) FROM fact_health_metrics WHERE life_expectancy IS NOT NULL) AS observed
+            """)
+            summary = dict(cur.fetchone())
     finally:
         connection.close()
+
+    summary["source_rows"] = None
+    try:
+        sc = source_db_conn()
+        with sc.cursor() as scur:
+            scur.execute("SELECT COUNT(*) FROM raw_health_reports")
+            summary["source_rows"] = scur.fetchone()[0]
+        sc.close()
+    except Exception:
+        pass
+    summary["engine"] = "PostgreSQL 16 (Docker)"
+    return J(summary)
 
 
 @app.get("/api/warehouse/tables")
 def warehouse_tables():
-    connection = warehouse_db()
-    table_name = request.args.get("table", "fact_health_indicator")
-    allowed = {"stg_health_raw", "dim_country", "dim_year", "dim_indicator", "dim_source", "fact_health_indicator"}
-    if table_name not in allowed:
+    table_name = request.args.get("table", "fact_health_metrics")
+    dw_allowed = {"fact_health_metrics", "dim_country", "dim_region", "dim_income_group", "dim_year"}
+    src_allowed = {"raw_health_reports"}
+    if table_name not in dw_allowed and table_name not in src_allowed:
         return J({"error": "Unknown table"}, 400)
+    try:
+        connection = source_db_conn() if table_name in src_allowed else warehouse_db()
+    except Exception as e:
+        return J({"error": f"Docker PostgreSQL unavailable: {e}"}, 503)
     try:
         limit = min(max(inum(request.args, "limit", 25), 1), 200)
         offset = max(inum(request.args, "offset", 0), 0)
-        columns = [row["name"] for row in connection.execute(f"PRAGMA table_info({table_name})")]
-        rows = connection.execute(
-            f'Select * FROM "{table_name}" LIMIT ? OFFSET ?',
-            (limit, offset),
-        ).fetchall()
-        count = connection.execute(f'Select COUNT(*) FROM "{table_name}"').fetchone()[0]
-        return J({"table": table_name, "columns": columns, "rows": [dict(row) for row in rows], "count": count})
+        with connection.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = %s ORDER BY ordinal_position",
+                (table_name,),
+            )
+            columns = [r["column_name"] for r in cur.fetchall()]
+            cur.execute(f'SELECT * FROM "{table_name}" LIMIT %s OFFSET %s', (limit, offset))
+            rows = _clean_rows(cur.fetchall())
+            cur.execute(f'SELECT COUNT(*) AS cnt FROM "{table_name}"')
+            count = cur.fetchone()["cnt"]
+        return J({"table": table_name, "columns": columns, "rows": rows, "count": count})
     finally:
         connection.close()
 
 
 @app.get("/api/warehouse/olap")
 def warehouse_olap():
-    connection = warehouse_db()
+    try:
+        connection = warehouse_db()
+    except Exception as e:
+        return J({"error": f"Docker warehouse_db (port 5434) unavailable: {e}"}, 503)
     operation = request.args.get("operation", "slice")
     try:
-        if operation == "slice":
-            year = inum(request.args, "year", 2024)
-            rows = connection.execute("""
-                SELECT c.country_name, c.region, c.income_group,
-                       f.measure_value AS life_expectancy
-                FROM fact_health_indicator f
-                JOIN dim_country c USING (country_key)
-                JOIN dim_year y USING (year_key)
-                JOIN dim_indicator i USING (indicator_key)
-                WHERE y.calendar_year = ? AND i.indicator_code = 'SP.DYN.LE00.IN'
-                  AND f.observation_status = 'observed'
-                ORDER BY life_expectancy DESC LIMIT 25
-            """, (year,)).fetchall()
-            return J({"operation": "Slice", "title": f"Life expectancy by country, {year}", "rows": [dict(row) for row in rows]})
+        with connection.cursor(cursor_factory=RealDictCursor) as cur:
+            if operation == "slice":
+                year = inum(request.args, "year", 2023)
+                cur.execute("""
+                    SELECT c.country_name, r.region_name, i.income_group,
+                           ROUND(f.life_expectancy::numeric, 2) AS life_expectancy,
+                           ROUND(f.infant_mortality_per_1000::numeric, 2) AS infant_mortality,
+                           ROUND(f.health_expenditure_per_capita_usd::numeric, 2) AS health_spend_usd
+                    FROM fact_health_metrics f
+                    JOIN dim_country c ON f.country_key = c.country_key
+                    JOIN dim_region r ON f.region_key = r.region_key
+                    JOIN dim_income_group i ON f.income_key = i.income_key
+                    JOIN dim_year y ON f.year_key = y.year_key
+                    WHERE y.year = %s AND f.life_expectancy IS NOT NULL
+                    ORDER BY f.life_expectancy DESC LIMIT 50
+                """, (year,))
+                return J({"operation": "Slice", "title": f"Life expectancy & health spend by country, {year}", "rows": _clean_rows(cur.fetchall())})
 
-        if operation == "rollup":
-            rows = connection.execute("""
-                SELECT c.income_group, y.decade,
-                       ROUND(AVG(f.measure_value), 2) AS average_pct
-                FROM fact_health_indicator f
-                JOIN dim_country c USING (country_key)
-                JOIN dim_year y USING (year_key)
-                JOIN dim_indicator i USING (indicator_key)
-                WHERE i.indicator_code = 'SH.STA.BASS.ZS'
-                  AND f.observation_status = 'observed'
-                GROUP BY c.income_group, y.decade
-                ORDER BY y.decade, c.income_group
-            """).fetchall()
-            return J({"operation": "Roll-up", "title": "Basic sanitation by income group and decade", "rows": [dict(row) for row in rows]})
+            if operation == "rollup":
+                cur.execute("""
+                    SELECT r.region_name, i.income_group,
+                           ROUND(AVG(f.life_expectancy)::numeric, 2) AS avg_life_expectancy,
+                           ROUND(AVG(f.infant_mortality_per_1000)::numeric, 2) AS avg_infant_mortality,
+                           ROUND(AVG(f.health_expenditure_per_capita_usd)::numeric, 2) AS avg_health_spend_usd
+                    FROM fact_health_metrics f
+                    JOIN dim_region r ON f.region_key = r.region_key
+                    JOIN dim_income_group i ON f.income_key = i.income_key
+                    WHERE f.life_expectancy IS NOT NULL
+                    GROUP BY r.region_name, i.income_group
+                    ORDER BY r.region_name, avg_life_expectancy DESC
+                """)
+                return J({"operation": "Roll-up", "title": "Average health metrics by region and income group", "rows": _clean_rows(cur.fetchall())})
 
-        if operation == "drilldown":
-            iso3 = request.args.get("iso3", "IND").upper()
-            rows = connection.execute("""
-                SELECT c.country_name, y.calendar_year, f.measure_value AS life_expectancy
-                FROM fact_health_indicator f
-                JOIN dim_country c USING (country_key)
-                JOIN dim_year y USING (year_key)
-                JOIN dim_indicator i USING (indicator_key)
-                WHERE c.iso3 = ? AND i.indicator_code = 'SP.DYN.LE00.IN'
-                  AND f.observation_status = 'observed'
-                ORDER BY y.calendar_year
-            """, (iso3,)).fetchall()
-            return J({"operation": "Drill-down", "title": f"Life expectancy trend: {rows[0]['country_name'] if rows else iso3}", "rows": [dict(row) for row in rows]})
+            if operation == "drilldown":
+                iso3 = request.args.get("iso3", "IND").upper()
+                cur.execute("""
+                    SELECT c.country_name, y.decade, y.year,
+                           ROUND(f.life_expectancy::numeric, 2) AS life_expectancy,
+                           ROUND(f.infant_mortality_per_1000::numeric, 2) AS infant_mortality,
+                           ROUND(f.gdp_per_capita_usd::numeric, 2) AS gdp_per_capita_usd
+                    FROM fact_health_metrics f
+                    JOIN dim_country c ON f.country_key = c.country_key
+                    JOIN dim_year y ON f.year_key = y.year_key
+                    WHERE c.iso3 = %s AND f.life_expectancy IS NOT NULL
+                    ORDER BY y.year DESC
+                """, (iso3,))
+                rows = _clean_rows(cur.fetchall())
+                return J({"operation": "Drill-down", "title": f"Yearly trend for {rows[0]['country_name'] if rows else iso3}", "rows": rows})
 
-        if operation == "dice":
-            iso3 = request.args.get("iso3", "IND").upper()
-            rows = connection.execute("""
-                SELECT c.country_name, y.calendar_year,
-                       i.indicator_name, f.measure_value, i.unit
-                FROM fact_health_indicator f
-                JOIN dim_country c USING (country_key)
-                JOIN dim_year y USING (year_key)
-                JOIN dim_indicator i USING (indicator_key)
-                WHERE c.iso3 = ? AND f.observation_status = 'observed'
-                  AND i.indicator_code IN (
-                    'SP.DYN.LE00.IN','SP.DYN.IMRT.IN','SP.POP.TOTL'
-                  )
-                ORDER BY y.calendar_year DESC, i.indicator_name LIMIT 150
-            """, (iso3,)).fetchall()
-            return J({"operation": "Dice", "title": f"Selected measures for {iso3}", "rows": [dict(row) for row in rows]})
+            if operation == "dice":
+                iso3 = request.args.get("iso3", "IND").upper()
+                cur.execute("""
+                    SELECT c.country_name, r.region_name, i.income_group, y.year,
+                           ROUND(f.life_expectancy::numeric, 2) AS life_expectancy,
+                           ROUND(f.infant_mortality_per_1000::numeric, 2) AS infant_mortality,
+                           ROUND(f.basic_sanitation_pct::numeric, 1) AS basic_sanitation_pct,
+                           ROUND(f.measles_immunization_pct::numeric, 1) AS measles_immunization_pct
+                    FROM fact_health_metrics f
+                    JOIN dim_country c ON f.country_key = c.country_key
+                    JOIN dim_region r ON f.region_key = r.region_key
+                    JOIN dim_income_group i ON f.income_key = i.income_key
+                    JOIN dim_year y ON f.year_key = y.year_key
+                    WHERE c.iso3 = %s AND y.year >= 2015
+                    ORDER BY y.year DESC
+                """, (iso3,))
+                return J({"operation": "Dice", "title": f"Recent multi-indicator slice (2015+) for {iso3}", "rows": _clean_rows(cur.fetchall())})
 
         return J({"error": "Unknown OLAP operation"}, 400)
     finally:
@@ -316,192 +361,6 @@ def benchmark():
             old = prev["results"].get(k, {}).get(m) if prev else None
             rows.append({"model": k, "metric": m, "now": val, "prev": old, "delta": None if old is None else val - old})
     return J({"rows": rows, "rows_used": len(df), "when": time.strftime("%Y-%m-%d %H:%M:%S")})
-
-
-# ======================================================================== AI search
-@app.get("/api/search/grid")
-def search_grid():
-    q = request.args
-    n, wall, seed, w, pick = inum(q, "n", 22), fnum(q, "wall", .22), inum(q, "seed", 3), fnum(q, "w", 1), snum(q, "algo", "A*")
-    cost = S.make_grid(n, wall, seed)
-    s, g = (0, 0), (n - 1, n - 1)
-    algos = {"BFS": lambda: S.bfs(cost, s, g), "DFS": lambda: S.dfs(cost, s, g), "Depth-limited": lambda: S.depth_limited(cost, s, g, 2 * n),
-             "Iterative deepening": lambda: S.iterative_deepening(cost, s, g, 4 * n), "Bidirectional BFS": lambda: S.bidirectional(cost, s, g),
-             "Uniform-cost": lambda: S.best_first(cost, s, g, "ucs"), "Greedy best-first": lambda: S.best_first(cost, s, g, "greedy"),
-             "A*": lambda: S.best_first(cost, s, g, "astar", w), "Hill climbing": lambda: S.hill_climbing(cost, s, g),
-             "Hill climbing + restarts": lambda: S.hill_climbing(cost, s, g, restarts=8)}
-    res = {k: f() for k, f in algos.items()}
-    best = min([r["path_cost"] for r in res.values() if r["found"] and not np.isnan(r["path_cost"])], default=None)
-    table = [{"algo": k, "found": r["found"], "expanded": r["expanded"], "cost": r["path_cost"], "steps": r["path_len"],
-              "optimal": bool(best is not None and r["found"] and r["path_cost"] == best)} for k, r in res.items()]
-    r = res.get(pick, res["A*"])
-    order = r["order"]
-    if len(order) > 3000:
-        order = order[:3000]
-    return J({"cost": cost.tolist(), "n": n, "table": table, "algos": list(algos), "pick": pick, "path": r["path"], "order": order, "found": r["found"],
-              "expanded": r["expanded"], "path_cost": r["path_cost"], "path_len": r["path_len"], "note": r.get("note")})
-
-
-@app.get("/api/search/alloc")
-def search_alloc():
-    df, q = df_now(), request.args
-    reg, ncty, B, cap = snum(q, "region", "South Asia"), inum(q, "n", 6), inum(q, "B", 10), inum(q, "cap", 4)
-    mdl = gain_model()
-    cur = df[(df.region == reg) & (df.year == df.year.max())].nsmallest(ncty, "life_expectancy").reset_index(drop=True)
-
-    gains, table = [], []
-    for _, row in cur.iterrows():
-        base = mdl.predict(pd.DataFrame([row[core.FEATURES].astype(float)]))[0]
-        le = np.maximum.accumulate([mdl.predict(pd.DataFrame([scenario(row, u)], columns=core.FEATURES))[0] - base for u in range(cap + 1)])
-        gains.append([row.population / 1e6 * x for x in le])
-        table.append({"country": row.country, "life": row.life_expectancy, "pop": row.population / 1e6, "gains": [float(x) for x in le]})
-    if B > len(cur) * cap:
-        return J({"error": "Budget exceeds what the caps allow - raise the cap or lower B."})
-    runs = [S.alloc_exhaustive(gains, B, cap, "bfs"), S.alloc_exhaustive(gains, B, cap, "dfs"), S.alloc_greedy(gains, B, cap), S.alloc_astar(gains, B, cap),
-            S.alloc_astar(gains, B, cap, weight=2.0), S.alloc_hill(gains, B, cap, restarts=1)]
-    opt = max(r["value"] for r in runs)
-    return J({"countries": cur.country.tolist(), "table": table, "runs": [{"name": r["name"], "value": r["value"], "pct": 100 * r["value"] / opt, "nodes": r["nodes"], "plan": r["plan"]} for r in runs],
-              "best": max(runs, key=lambda r: r["value"])["plan"]})
-
-
-EDGES = [("India", "Pakistan"), ("India", "Nepal"), ("India", "Bhutan"), ("India", "Bangladesh"), ("India", "Myanmar"), ("Pakistan", "Afghanistan"), ("Bangladesh", "Myanmar"),
-         ("Myanmar", "Thailand"), ("Myanmar", "Lao PDR"), ("Thailand", "Lao PDR"), ("Thailand", "Cambodia"), ("Thailand", "Malaysia"), ("Lao PDR", "Cambodia"),
-         ("Lao PDR", "Viet Nam"), ("Cambodia", "Viet Nam")]
-
-
-@app.get("/api/search/csp")
-def search_csp():
-    df, q = df_now(), request.args
-    K, prio = inum(q, "K", 3), inum(q, "prio", 3)
-    cty = sorted({x for e in EDGES for x in e})
-    le = df[df.year == df.year.max()].set_index("country").life_expectancy
-    lowest = le.reindex(cty).nsmallest(prio).index.tolist()
-    doms = {c: ([1, 2] if c in lowest else list(range(1, K + 1))) for c in cty}
-    rows, sols = [], {}
-    for mode, lab in [("backtracking", "Plain backtracking"), ("mrv", "Backtracking + MRV"), ("forward", "MRV + forward checking")]:
-        sol, st = S.csp_solve(cty, doms, EDGES, mode)
-        sols[mode] = sol
-        rows.append({"strategy": lab, "solved": sol is not None, "assignments": st["assignments"], "backtracks": st["backtracks"]})
-    ang = {c: [float(np.cos(2 * np.pi * i / len(cty))), float(np.sin(2 * np.pi * i / len(cty)))] for i, c in enumerate(cty)}
-    return J({"rows": rows, "solution": sols["forward"], "countries": cty, "edges": EDGES, "pos": ang, "priority": lowest, "life": {c: le.get(c) for c in cty}})
-
-
-@app.get("/api/search/minimax")
-def search_minimax():
-    q = request.args
-    depth, br, seed, order_best = inum(q, "depth", 4), inum(q, "br", 3), inum(q, "seed", 7), q.get("order", "0") == "1"
-    root = S.build_tree(depth, br, seed)
-    c1 = [0]
-    v1 = S.minimax(root, True, c1)
-    if order_best:
-        S.order_children(root, True)
-    S.reset_tree(root)
-    c2 = [0]
-    v2 = S.alphabeta(root, True, -1e9, 1e9, c2)
-    pos, leaves = {}, [0]
-
-    def layout(n):
-        if not n.kids:
-            pos[n.id] = (leaves[0], -n.depth)
-            leaves[0] += 1
-        else:
-            for k in n.kids:
-                layout(k)
-            pos[n.id] = (float(np.mean([pos[k.id][0] for k in n.kids])), -n.depth)
-
-    layout(root)
-    nodes, edges = [], []
-
-    def walk(n):
-        nodes.append({"id": n.id, "x": pos[n.id][0], "y": pos[n.id][1], "val": None if n.pruned else n.val, "pruned": n.pruned, "max": n.depth % 2 == 0})
-        for k in n.kids:
-            edges.append([pos[n.id][0], pos[n.id][1], pos[k.id][0], pos[k.id][1]])
-            walk(k)
-
-    walk(root)
-    return J({"minimax": v1, "alphabeta": v2, "n_minimax": c1[0], "n_ab": c2[0], "nodes": nodes, "edges": edges})
-
-
-# ======================================================================== expert system + chatbot
-def _thresholds(q):
-    T = dict(E.DEFAULT_T)
-    for k in T:
-        if k in q:
-            T[k] = fnum(q, k, T[k])
-    return T
-
-
-@app.get("/api/expert")
-def expert_api():
-    df, q = df_now(), request.args
-    country, T = snum(q, "country", "Nigeria"), _thresholds(q)
-    cy = df[df.country == country]
-    year = min(max(inum(q, "year", int(df.year.max())), int(cy.year.min())), int(cy.year.max()))
-    row = cy[cy.year == year].iloc[0]
-    facts = E.base_facts(row, T)
-    known, trace = E.forward_chain(facts)
-    goal = snum(q, "goal", "rec_wash_programme")
-    ok, tree = E.backward_chain(goal, facts)
-    # ML comparison
-    m = gain_model_full()
-    pred = float(m.predict(pd.DataFrame([row[core.FEATURES].astype(float)]))[0])
-    return J({"year": year, "years": [int(cy.year.min()), int(cy.year.max())], "life": row.life_expectancy, "infant": row.infant_mortality_per_1000,
-              "facts": sorted(facts), "known": sorted(known), "recs": sorted(k for k in known if k.startswith("rec_")), "trace": trace, "nice": E.NICE_FACT,
-              "goals": sorted({r.then for r in E.RULES if r.then.startswith("rec_")}), "proof": tree, "proved": ok, "thresholds": T, "defaults": E.DEFAULT_T,
-              "rules": [{"id": r.id, "kind": r.kind, "fol": r.fol(), "text": r.text} for r in E.RULES], "ml_pred": pred})
-
-
-_FULL = {}
-
-
-def gain_model_full():
-    v = core.data_version()
-    if _FULL.get("v") != v:
-        df = df_now()
-        _FULL["v"], _FULL["m"] = v, HistGradientBoostingRegressor(max_depth=6, learning_rate=.08, max_iter=250, random_state=0).fit(df[core.FEATURES], df.life_expectancy)
-    return _FULL["m"]
-
-
-@app.get("/api/chat/prompt")
-def chat_prompt():
-    return J({"prompt": C.SCHEMA_PROMPT, "has_env_key": bool(C.get_key(""))})
-
-
-_RAWC = {}
-
-
-def raw_now():
-    v = core.data_version()
-    if _RAWC.get("v") != v:
-        _RAWC["v"], _RAWC["df"] = v, core.load_raw_observed()
-    return _RAWC["df"]
-
-
-@app.post("/api/chat")
-def chat():
-    df, b = raw_now(), request.get_json(force=True)
-    qn, mode, key = b.get("q", ""), b.get("mode", "builtin"), C.get_key(b.get("key", ""))
-    used, note = "built-in rules", ""
-    try:
-        if mode == "claude" and key:
-            spec = C.llm_parse(qn, df, key, b.get("prompt") or None, b.get("model", "claude-haiku-5-5"), float(b.get("temp", 0)))
-            used = f"Claude ({b.get('model', 'claude-haiku-5-5')})"
-        else:
-            spec = C.parse_builtin(qn, df)
-            if mode == "claude":
-                note = "No API key provided - used the built-in parser."
-    except Exception as e:
-        spec = C.parse_builtin(qn, df)
-        note = f"LLM unavailable ({type(e).__name__}); used built-in rules instead."
-    kind, data, headline = C.run_spec(spec, df)
-    text = ""
-    if mode == "claude" and key and b.get("explain") and data is not None:
-        try:
-            text = C.llm_explain(qn, headline, data, key, b.get("model", "claude-haiku-5-5"))
-        except Exception:
-            pass
-    return J({"spec": spec, "kind": kind, "headline": headline, "text": text, "used": used, "note": note,
-              "columns": [] if data is None else list(data.columns), "data": [] if data is None else data.to_dict("records")})
 
 
 def auto_sync():

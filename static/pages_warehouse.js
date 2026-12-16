@@ -4,9 +4,9 @@ PAGES.warehouse = root => {
     <div class="head warehouse-head">
       <div class="headgrid">
         <div>
-          <div class="eyebrow">Traditional data warehouse · Dimensional modeling · OLAP</div>
+          <div class="eyebrow">Traditional data warehouse · Docker PostgreSQL · Star Schema &amp; OLAP</div>
           <h1>From country-year records to analytical insight</h1>
-          <p class="lede">A transparent star schema for the SDG-3 health dataset, with association mining in the discovery workflow.</p>
+          <p class="lede">A two-database PostgreSQL 16 pipeline: operational OLTP source (<code>source_db:5433</code>) extracted, transformed, and batch-loaded into a star-schema warehouse (<code>warehouse_db:5434</code>).</p>
         </div>
         <div id="dw-summary" class="stats"></div>
       </div>
@@ -28,10 +28,12 @@ PAGES.warehouse = root => {
   });
 
   api('warehouse/summary').then(s => {
+    const lag = s.source_rows != null ? s.source_rows - s.facts : null;
+    const lagNote = lag == null ? '' : lag === 0 ? ' · In sync with source_db' : ` · ${lag} new row(s) pending ETL`;
     $('#dw-summary').innerHTML = kpi('Countries', s.countries)
-      + kpi('Country-years', s.facts)
-      + kpi('Observed facts', s.observed);
-  }).catch(() => { $('#dw-summary').innerHTML = kpi('Warehouse', 'Unavailable'); });
+      + kpi('Warehouse facts', s.facts, `${s.year_min || ''}-${s.year_max || ''}${lagNote}`)
+      + kpi('Source OLTP rows', s.source_rows != null ? s.source_rows : 'Offline', 'source_db · port 5433');
+  }).catch(() => { $('#dw-summary').innerHTML = kpi('Warehouse', 'Unavailable', 'Start Docker warehouse_db (port 5434)'); });
 
   renderStar();
   renderOlap();
@@ -40,14 +42,14 @@ PAGES.warehouse = root => {
 
   function renderStar() {
     $('#dw-star').innerHTML = `
-      <h2 class="sec">Star Schema Dimensional Model</h2>
-      <p class="sec-sub">One central fact table and four descriptive dimensions, built for efficient slice, dice and drill-down operations.</p>
+      <h2 class="sec">Star Schema Dimensional Model (Docker PostgreSQL 16)</h2>
+      <p class="sec-sub">One central fact table (<code>fact_health_metrics</code>) surrounded by four descriptive dimension tables in <code>warehouse_db</code> (port <code>5434</code>), fed by batch ETL from <code>source_db.raw_health_reports</code> (port <code>5433</code>).</p>
       <div class="warehouse-star">
-        <div class="dw-box geo"><h3>DIM_COUNTRY</h3><ul><li class="pk">PK: country_key</li><li>iso3</li><li>country_name</li><li>region</li><li>income_group</li></ul></div>
-        <div class="dw-box edu"><h3>DIM_INDICATOR</h3><ul><li class="pk">PK: indicator_key</li><li>indicator_code</li><li>indicator_name</li><li>unit</li></ul></div>
-        <div class="dw-box fact"><h3>FACT_HEALTH_INDICATOR</h3><ul><li class="pk">PK: fact_id</li><li class="fk">FK: country_key → DIM_COUNTRY</li><li class="fk">FK: year_key → DIM_YEAR</li><li class="fk">FK: indicator_key → DIM_INDICATOR</li><li class="fk">FK: source_key → DIM_SOURCE</li><li>&nbsp;</li><li class="measure">• measure_value</li><li class="measure">• observation_status</li><li class="measure">• loaded_at</li></ul></div>
-        <div class="dw-box emp"><h3>DIM_YEAR</h3><ul><li class="pk">PK: year_key</li><li>calendar_year</li><li>decade</li><li>start / end date</li></ul></div>
-        <div class="dw-box org"><h3>DIM_SOURCE</h3><ul><li class="pk">PK: source_key</li><li>source_name</li><li>source_url</li><li>source_file</li></ul></div>
+        <div class="dw-box geo"><h3>DIM_COUNTRY</h3><ul><li class="pk">PK: country_key</li><li>iso3</li><li>country_name</li></ul></div>
+        <div class="dw-box edu"><h3>DIM_REGION</h3><ul><li class="pk">PK: region_key</li><li>region_name</li></ul></div>
+        <div class="dw-box fact"><h3>FACT_HEALTH_METRICS</h3><ul><li class="pk">PK: fact_id</li><li class="fk">FK: country_key → DIM_COUNTRY</li><li class="fk">FK: region_key → DIM_REGION</li><li class="fk">FK: income_key → DIM_INCOME_GROUP</li><li class="fk">FK: year_key → DIM_YEAR</li><li>&nbsp;</li><li class="measure">• life_expectancy</li><li class="measure">• infant_mortality_per_1000</li><li class="measure">• health_expenditure_per_capita_usd</li><li class="measure">• gdp_per_capita_usd</li><li class="measure">• basic_sanitation_pct (+10 more)</li></ul></div>
+        <div class="dw-box emp"><h3>DIM_YEAR</h3><ul><li class="pk">PK: year_key</li><li>year</li><li>decade</li></ul></div>
+        <div class="dw-box org"><h3>DIM_INCOME_GROUP</h3><ul><li class="pk">PK: income_key</li><li>income_group</li></ul></div>
       </div>`;
   }
 
@@ -55,22 +57,22 @@ PAGES.warehouse = root => {
     $('#dw-olap').innerHTML = `
       <div class="warehouse-surface card" style="padding:26px">
         <h2>Traditional Data Warehouse Pipeline &amp; OLAP</h2>
-        <p class="sec-sub">Execute slice and dice operations across the star join.</p>
+        <p class="sec-sub">Execute live Slice, Dice, Roll-up, and Drill-down queries against Docker <code>warehouse_db</code> (port <code>5434</code>).</p>
         <div class="ctl" style="box-shadow:none">
-          <div class="fld"><label>OLAP operation</label><select id="dw-operation"><option value="slice">Slice</option><option value="dice">Dice</option><option value="rollup">Roll-up</option><option value="drilldown">Drill-down</option></select></div>
-          <div class="fld"><label>Country / ISO3</label><select id="dw-iso"><option>IND</option><option>USA</option><option>GBR</option><option>RWA</option><option>CAN</option></select></div>
-          <div class="fld"><label>Year</label><select id="dw-year"><option>2024</option><option>2020</option><option>2010</option><option>2000</option></select></div>
+          <div class="fld"><label>OLAP operation</label><select id="dw-operation"><option value="slice">Slice</option><option value="rollup">Roll-up</option><option value="drilldown">Drill-down</option><option value="dice">Dice</option></select></div>
+          <div class="fld"><label>Country / ISO3</label><select id="dw-iso"><option>IND</option><option>USA</option><option>GBR</option><option>RWA</option><option>CAN</option><option>BRA</option><option>JPN</option></select></div>
+          <div class="fld"><label>Year</label><select id="dw-year"><option>2025</option><option selected>2023</option><option>2024</option><option>2020</option><option>2010</option><option>2000</option></select></div>
         </div>
         <p class="aside" id="dw-olap-note" style="margin-top:18px"></p>
         <div id="dw-olap-table"></div>
       </div>`;
     const run = async () => {
       const op = $('#dw-operation').value;
-      $('#dw-iso').closest('.fld').style.display = op === 'rollup' ? 'none' : '';
+      $('#dw-iso').closest('.fld').style.display = (op === 'drilldown' || op === 'dice') ? '' : 'none';
       $('#dw-year').closest('.fld').style.display = op === 'slice' ? '' : 'none';
       const r = await api('warehouse/olap', { operation: op, iso3: $('#dw-iso').value, year: $('#dw-year').value });
       $('#dw-olap-note').innerHTML = `<b>${esc(r.operation)}:</b> ${esc(r.title)} — returned ${r.rows.length} rows.`;
-      const cols = r.rows[0] ? Object.keys(r.rows[0]).map(k => ({ k, label: k.replace(/_/g, ' '), d: typeof r.rows[0][k] === 'number' ? 2 : undefined })) : [];
+      const cols = r.rows[0] ? Object.keys(r.rows[0]).map(k => ({ k, label: k.replace(/_/g, ' '), d: typeof r.rows[0][k] === 'number' && k !== 'year' && k !== 'decade' ? 2 : (k === 'year' || k === 'decade' ? 0 : undefined) })) : [];
       $('#dw-olap-table').innerHTML = r.rows.length ? table(cols, r.rows) : note('No observed rows matched this OLAP request.', 'warn');
     };
     ['dw-operation', 'dw-iso', 'dw-year'].forEach(id => $('#' + id).onchange = run);
@@ -79,11 +81,16 @@ PAGES.warehouse = root => {
 
   function renderInspector() {
     $('#dw-inspect').innerHTML = `
-      <h2 class="sec">Inspect Warehouse Tables</h2>
-      <p class="sec-sub">Preview the staging, dimension and fact tables in the SQLite warehouse.</p>
+      <h2 class="sec">Inspect Warehouse &amp; Source Tables</h2>
+      <p class="sec-sub">Preview the star-schema tables in Docker <code>warehouse_db</code> (port <code>5434</code>) and the operational OLTP table in <code>source_db</code> (port <code>5433</code>).</p>
       <div class="ctl">
-        <div class="fld"><label>Select warehouse table</label><select id="dw-table">
-          <option>fact_health_indicator</option><option>dim_country</option><option>dim_year</option><option>dim_indicator</option><option>dim_source</option><option>stg_health_raw</option>
+        <div class="fld"><label>Select table</label><select id="dw-table">
+          <option value="fact_health_metrics">fact_health_metrics (warehouse_db)</option>
+          <option value="dim_country">dim_country (warehouse_db)</option>
+          <option value="dim_region">dim_region (warehouse_db)</option>
+          <option value="dim_income_group">dim_income_group (warehouse_db)</option>
+          <option value="dim_year">dim_year (warehouse_db)</option>
+          <option value="raw_health_reports">raw_health_reports (source_db OLTP)</option>
         </select></div>
         <div class="fld"><label>Rows</label><select id="dw-limit"><option value="25">25</option><option value="50">50</option><option value="100">100</option></select></div>
       </div>
@@ -92,7 +99,8 @@ PAGES.warehouse = root => {
     const run = async () => {
       const r = await api('warehouse/tables', { table: $('#dw-table').value, limit: $('#dw-limit').value });
       $('#dw-table-status').textContent = `${r.table}: ${r.count.toLocaleString()} rows`;
-      const cols = r.columns.map(k => ({ k, label: k, d: typeof r.rows[0]?.[k] === 'number' ? 2 : undefined }));
+      const intCols = new Set(['fact_id', 'report_id', 'country_key', 'region_key', 'income_key', 'year_key', 'year', 'decade']);
+      const cols = r.columns.map(k => ({ k, label: k, d: typeof r.rows[0]?.[k] === 'number' ? (intCols.has(k) ? 0 : 2) : undefined }));
       $('#dw-table-preview').innerHTML = r.rows.length ? table(cols, r.rows) : note('This table has no rows.', 'warn');
     };
     ['dw-table', 'dw-limit'].forEach(id => $('#' + id).onchange = run);
