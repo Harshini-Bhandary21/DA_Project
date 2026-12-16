@@ -107,7 +107,10 @@ def methods():
 
 def _authors(a, style):
     if style == "apa":
-        parts = [f"{x['family']}, {''.join(w[0] + '.' for w in x['given'].split())}" for x in a]
+        parts = [
+            f"{x['family']} {' '.join(w[0].upper() + '.' for w in x['given'].replace('.', '').split())}"
+            for x in a
+        ]
         return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + ", & " + parts[-1]
     return " and ".join(f"{x['family']}, {x['given']}" for x in a)
 

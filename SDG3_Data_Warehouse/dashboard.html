@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SDG-3 Data Warehouse</title>
+  <style>
+    :root { color-scheme: light; --ink: #14243a; --muted: #647184; --line: #dce2e8; --paper: #f5f7f8; --accent: #9b4b32; --green: #2d6a4f; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.5 "Segoe UI", Arial, sans-serif; }
+    header { background: var(--ink); color: white; padding: 28px max(22px, calc((100% - 1150px) / 2)); }
+    header h1 { margin: 0 0 4px; font-size: clamp(24px, 4vw, 34px); }
+    header p { margin: 0; color: #d1d8e1; }
+    main { max-width: 1150px; margin: 24px auto; padding: 0 18px 36px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+    .card, .panel { background: white; border: 1px solid var(--line); border-radius: 9px; }
+    .card { padding: 14px 16px; }
+    .card span { display: block; color: var(--muted); font-size: 13px; }
+    .card strong { display: block; margin-top: 3px; font-size: 23px; }
+    .panel { margin-top: 18px; padding: 18px; }
+    h2 { margin: 0 0 12px; font-size: 19px; }
+    .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 12px; align-items: end; }
+    label { display: block; font-size: 13px; font-weight: 650; color: #37445a; }
+    select { display: block; width: 100%; margin-top: 5px; padding: 9px; border: 1px solid #bbc5d0; border-radius: 6px; background: white; color: var(--ink); font: inherit; }
+    .check { display: flex; gap: 8px; align-items: center; padding: 9px 0; font-weight: 500; }
+    .status { margin: 12px 0 0; color: var(--muted); font-size: 13px; }
+    .status.error { color: #a32121; }
+    .table-wrap { overflow-x: auto; margin-top: 12px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 9px 10px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
+    th { background: #edf1f4; color: #3d4b5e; }
+    tr[data-iso3] { cursor: pointer; }
+    tr[data-iso3]:hover { background: #f2f6f7; }
+    .number { text-align: right; font-variant-numeric: tabular-nums; }
+    .unit { color: var(--muted); font-weight: 400; }
+    #trend { min-height: 120px; }
+    .trendline { width: 100%; height: 145px; }
+    .trendline polyline { fill: none; stroke: var(--accent); stroke-width: 2.5; vector-effect: non-scaling-stroke; }
+    .trendline circle { fill: var(--accent); }
+    .trend-labels { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
+    .foot { color: var(--muted); font-size: 12px; margin-top: 14px; }
+    @media (max-width: 600px) { main { margin-top: 14px; } .panel { padding: 13px; } th, td { padding: 8px; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>SDG-3 Data Warehouse</h1>
+    <p>Standalone star-schema explorer · country, year and health-indicator facts</p>
+  </header>
+  <main>
+    <section class="cards" id="summary" aria-label="Warehouse summary"></section>
+    <section class="panel">
+      <h2>Explore fact table</h2>
+      <div class="filters">
+        <label>Health indicator<select id="indicator"></select></label>
+        <label>Year<select id="year"></select></label>
+        <label>Region<select id="region"></select></label>
+        <label>Income group<select id="income"></select></label>
+        <label class="check"><input id="missing" type="checkbox"> Include missing values</label>
+      </div>
+      <p class="status" id="source"></p>
+      <p class="status" id="status" role="status" aria-live="polite"></p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Country</th><th>ISO3</th><th>Region</th><th>Income group</th><th>Year</th><th class="number">Measure <span class="unit" id="unit"></span></th><th>Status</th></tr></thead>
+          <tbody id="observations"></tbody>
+        </table>
+      </div>
+    </section>
+    <section class="panel" id="trend-panel" hidden>
+      <h2 id="trend-title">Country trend</h2>
+      <div id="trend"></div>
+    </section>
+    <p class="foot">Values are from the bundled CSV. Missing observations are shown as missing, not imputed. Click a country row to view its year-by-year trend.</p>
+  </main>
+  <script>
+    const $ = id => document.getElementById(id);
+    const number = value => value == null ? "—" : Number(value).toLocaleString(undefined, { maximumFractionDigits: 2 });
+    const escapeHtml = value => String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+    let filterData;
+    let currentIndicator;
+
+    async function getJson(url) {
+      const response = await fetch(url);
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || `Request failed (${response.status})`);
+      return result;
+    }
+
+    function setOptions(select, values, label) {
+      select.replaceChildren(new Option(label, ""));
+      values.forEach(value => select.add(new Option(value, value)));
+    }
+
+    async function loadSummary() {
+      const data = await getJson("/api/summary");
+      const cards = [
+        ["Countries", data.countries],
+        ["Years", `${data.year_min}–${data.year_max}`],
+        ["Indicators", data.indicators],
+        ["Fact records", data.fact_rows],
+        ["Observed measures", data.observed],
+        ["Missing measures", data.missing]
+      ];
+      $("summary").replaceChildren(...cards.map(([label, value]) => {
+        const card = document.createElement("div");
+        card.className = "card";
+        const title = document.createElement("span");
+        title.textContent = label;
+        const count = document.createElement("strong");
+        count.textContent = typeof value === "number" ? value.toLocaleString() : value;
+        card.append(title, count);
+        return card;
+      }));
+      $("source").textContent = `Source: ${data.source_name} · ${data.source_file} · Loaded ${data.loaded_at}`;
+    }
+
+    async function loadFilters() {
+      filterData = await getJson("/api/filters");
+      const indicatorSelect = $("indicator");
+      indicatorSelect.replaceChildren();
+      filterData.indicators.forEach(item => {
+        const option = new Option(`${item.indicator_name} (${item.unit})`, item.indicator_code);
+        option.dataset.unit = item.unit;
+        option.dataset.rule = item.aggregation_rule;
+        indicatorSelect.add(option);
+      });
+      setOptions($("year"), filterData.years, "Select a year");
+      setOptions($("region"), filterData.regions, "All regions");
+      setOptions($("income"), filterData.income_groups, "All income groups");
+      if (filterData.years.length) $("year").value = filterData.years[0];
+      if (indicatorSelect.options.length) indicatorSelect.selectedIndex = 0;
+      await updateObservations();
+    }
+
+    async function updateObservations() {
+      const indicatorCode = $("indicator").value;
+      if (!indicatorCode) return;
+      currentIndicator = indicatorCode;
+      const params = new URLSearchParams({
+        indicator_code: indicatorCode,
+        year: $("year").value,
+        region: $("region").value,
+        income_group: $("income").value,
+        include_missing: $("missing").checked ? "1" : "0"
+      });
+      $("status").className = "status";
+      $("status").textContent = "Loading warehouse facts…";
+      $("observations").replaceChildren();
+      try {
+        const data = await getJson(`/api/observations?${params}`);
+        $("unit").textContent = `(${data.unit})`;
+        $("status").textContent = `${data.rows.length} country records · ${data.year} · aggregation: ${$("indicator").selectedOptions[0].dataset.rule}`;
+        const body = $("observations");
+        data.rows.forEach(row => {
+          const tr = document.createElement("tr");
+          tr.dataset.iso3 = row.iso3;
+          const values = [row.country_name, row.iso3, row.region, row.income_group, row.calendar_year, number(row.measure_value), row.observation_status];
+          values.forEach((value, index) => {
+            const td = document.createElement("td");
+            td.textContent = value;
+            if (index === 5) td.className = "number";
+            tr.append(td);
+          });
+          tr.addEventListener("click", () => loadTrend(row.iso3, row.country_name));
+          body.append(tr);
+        });
+        if (!data.rows.length) {
+          const tr = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = 7;
+          td.textContent = "No rows match these filters.";
+          tr.append(td);
+          body.append(tr);
+        }
+      } catch (error) {
+        $("status").className = "status error";
+        $("status").textContent = error.message;
+      }
+    }
+
+    async function loadTrend(iso3, country) {
+      try {
+        const params = new URLSearchParams({ iso3, indicator_code: currentIndicator });
+        const data = await getJson(`/api/trend?${params}`);
+        const points = data.rows.filter(row => row.measure_value != null);
+        $("trend-panel").hidden = false;
+        $("trend-title").textContent = `${country} · ${data.rows[0].indicator_name} (${data.rows[0].unit})`;
+        const trend = $("trend");
+        if (points.length < 2) {
+          trend.textContent = "Not enough observed years to draw a trend.";
+          return;
+        }
+        const values = points.map(row => Number(row.measure_value));
+        const low = Math.min(...values), high = Math.max(...values);
+        const spread = high - low || 1;
+        const coords = points.map((row, i) => {
+          const x = 5 + i * 90 / (points.length - 1);
+          const y = 95 - ((Number(row.measure_value) - low) / spread) * 85;
+          return `${x},${y}`;
+        }).join(" ");
+        trend.innerHTML = `<svg class="trendline" viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Trend for ${escapeHtml(country)}"><polyline points="${coords}"></polyline></svg><div class="trend-labels"><span>${points[0].calendar_year}: ${number(points[0].measure_value)}</span><span>${points[points.length - 1].calendar_year}: ${number(points[points.length - 1].measure_value)}</span></div>`;
+      } catch (error) {
+        $("trend").textContent = error.message;
+      }
+    }
+
+    ["indicator", "year", "region", "income", "missing"].forEach(id => $(id).addEventListener("change", updateObservations));
+    Promise.all([loadSummary(), loadFilters()]).catch(error => {
+      $("status").className = "status error";
+      $("status").textContent = error.message;
+    });
+  </script>
+</body>
+</html>

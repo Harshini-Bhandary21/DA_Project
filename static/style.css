@@ -141,6 +141,42 @@ input[type=range]::-moz-range-track { height: 5px; border-radius: 3px; backgroun
 .labs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; }
 .lab { display: flex; flex-direction: column; gap: 6px; padding: 24px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow); cursor: pointer; transition: transform .25s, box-shadow .25s, border-color .25s; }
 .lab:hover { transform: translateY(-5px); border-color: var(--tint-2); box-shadow: 0 18px 40px rgba(20,36,58, .14); }
+
+/* Data warehouse and dimensional-model views */
+.head.warehouse-head,
+.page#page-methods > .head { background: var(--sunken); color: var(--ink); border: 0; }
+.head.warehouse-head h1, .head.warehouse-head .lede { color: var(--ink); }
+.head.warehouse-head .eyebrow,
+.page#page-methods > .head .eyebrow { color: var(--ink); }
+.page#page-methods > .head h1,
+.page#page-methods > .head .lede { color: var(--ink); }
+.warehouse-star { min-height: 470px; display: grid; grid-template-columns: 1fr 1.25fr 1fr; grid-template-rows: 1fr 1fr; gap: 44px 70px; align-items: center; padding: 28px 20px; border-radius: 14px; background: var(--sunken); overflow: hidden; }
+.warehouse-star .dw-box { position: relative; min-height: 170px; border: 3px solid var(--box-color); background: #223f68; color: #fff; box-shadow: 0 12px 28px rgba(0,0,0,.18); }
+.dw-box h3 { margin: 0; padding: 12px 14px; background: var(--box-color); color: #14243a; font: 800 16px Arial, sans-serif; text-align: center; }
+.dw-box ul { margin: 0; padding: 16px 20px; list-style: none; font: 600 15px/1.7 ui-monospace, Menlo, monospace; }
+.dw-box.fact { grid-column: 2; grid-row: 1 / 3; --box-color: #356ae6; }
+.dw-box.geo { grid-column: 1; grid-row: 1; --box-color: var(--line-2); }
+.dw-box.edu { grid-column: 3; grid-row: 1; --box-color: #e8c53d; }
+.dw-box.emp { grid-column: 1; grid-row: 2; --box-color: #ee5e78; }
+.dw-box.org { grid-column: 3; grid-row: 2; --box-color: #c96ed1; }
+.dw-box.fact h3 { color: #fff; }
+.dw-box .pk { color: #fff; } .dw-box .fk { color: #bcd0ff; } .dw-box .measure { color: #fff; }
+.warehouse-surface { background: var(--sunken); color: var(--ink); border: 0; }
+.warehouse-surface h2, .warehouse-surface h3, .warehouse-surface .sec-sub { color: var(--ink); }
+.warehouse-surface .ctl { background: #ffffff; border-color: #cbd2d9; box-shadow: none; }
+.warehouse-surface .ctl .fld > label { color: #4a5a70; }
+.warehouse-surface .ctl select { background-color: #ffffff; color: #14243a; border-color: #cbd2d9; }
+.warehouse-surface .tblwrap { background: #ffffff; border: 1px solid #cbd2d9; box-shadow: none; }
+.warehouse-surface .tbl { background: #ffffff; }
+.warehouse-surface .tbl th { background: var(--sunken); color: var(--ink); border-bottom: 1px solid var(--line-2); }
+.page#page-warehouse .tbl th { padding: 16px 18px; font-size: 16px; font-weight: 700; letter-spacing: .04em; }
+.warehouse-surface .tbl td { background: #ffffff; color: #14243a; border-bottom: 1px solid #dfe5ed; }
+.warehouse-surface .tbl tbody tr:nth-child(even) td { background: #f5f7fb; }
+.warehouse-surface .tbl tbody tr:hover td { background: #eaf0fd; color: #14243a; }
+.warehouse-surface .tbl td.n { color: #14243a; }
+.warehouse-surface .aside { color: var(--ink); border-left-color: var(--burg); }
+.warehouse-surface code { background: #223f68; color: #bcd0ff; }
+.page#page-methods .codeblock { background: var(--sunken); color: var(--ink); }
 .lab .ti { display: grid; place-items: center; width: 52px; height: 52px; margin-bottom: 10px; border-radius: 14px; background: var(--tint); color: var(--burg); font-size: 27px; transition: background .25s, color .25s; } .lab:hover .ti { background: var(--burg); color: #fff; }
 .lab .t { font: 600 21px/1.2 var(--serif); } .lab .d { font-size: 15.5px; line-height: 1.5; color: var(--ink-2); } .lab .go { margin-top: auto; padding-top: 10px; font-size: 14.5px; font-weight: 700; color: var(--burg); }
 .photos { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 22px; margin-top: 18px; }

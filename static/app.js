@@ -5,11 +5,13 @@ const NAV = [
     ['trees', 'Trees & Ensembles', '', 'Decision paths, SVM margins, forests and boosting'], ['disc', 'Discovery', '', 'Clustering, principal components, anomalies and association rules']] },
   { label: 'Artificial intelligence', items: [['search', 'Search', '', 'A*, BFS and DFS, budget allocation, scheduling and minimax'], ['expert', 'Expert system', '', 'Transparent rule-based reasoning and a data chatbot']] },
   { label: 'Live data', items: [['live', 'Live Pulse', 'Live', 'WHO, World Bank, COVID-19 and air-quality feeds for any country'], ['fund', 'Fund Impact', 'Demo', 'PayPal sandbox donation with an illustrative impact estimate']] },
+  { page: 'warehouse', label: 'Data warehouse' },
   { page: 'methods', label: 'Methods' },
   { page: 'cite', label: 'Cite', cta: true }
 ];
 const TITLES = { home: 'Overview', methods: 'Methods and reproducibility', cite: 'How to cite this work' };
 NAV.forEach(n => (n.items || []).forEach(i => TITLES[i[0]] = i[1]));
+TITLES.warehouse = 'Data Warehouse';
 let ABOUT = null;
 const MOUNTED = {};
 

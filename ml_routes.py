@@ -1,6 +1,8 @@
 """ML endpoints for the HTML front-end: regression, classification, trees/SVM/ensembles/tuning, discovery."""
 import time
 import warnings
+import sqlite3
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -589,3 +591,115 @@ def disc_apriori():
     if only:
         rules = rules[rules.consequents.apply(lambda s: any(x.startswith(("infant", "life")) for x in s))]
     return J({"itemsets": len(freq), "total": total, "rules": rules[["rule", "support", "confidence", "lift"]].head(60).round(3).to_dict("records")})
+
+
+WAREHOUSE_DB = Path(__file__).resolve().parent / "datawarehouse" / "health_data_warehouse.sqlite"
+
+
+def warehouse_connection():
+    connection = sqlite3.connect(str(WAREHOUSE_DB))
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+@bp.get("/api/warehouse/summary")
+def warehouse_summary():
+    connection = warehouse_connection()
+    try:
+        row = connection.execute("""
+            SELECT
+                (SELECT COUNT(*) FROM dim_country) AS countries,
+                (SELECT COUNT(*) FROM dim_year) AS years,
+                (SELECT MIN(calendar_year) FROM dim_year) AS year_min,
+                (SELECT MAX(calendar_year) FROM dim_year) AS year_max,
+                (SELECT COUNT(*) FROM dim_indicator) AS indicators,
+                (SELECT COUNT(*) FROM fact_health_indicator) AS facts,
+                SUM(CASE WHEN observation_status = 'observed' THEN 1 ELSE 0 END) AS observed,
+                SUM(CASE WHEN observation_status = 'missing' THEN 1 ELSE 0 END) AS missing
+            FROM fact_health_indicator
+        """).fetchone()
+        return J(dict(row))
+    finally:
+        connection.close()
+
+
+@bp.get("/api/warehouse/tables")
+def warehouse_tables():
+    connection = warehouse_connection()
+    allowed = {"stg_health_raw", "dim_country", "dim_year", "dim_indicator", "dim_source", "fact_health_indicator"}
+    table_name = request.args.get("table", "fact_health_indicator")
+    if table_name not in allowed:
+        return J({"error": "Unknown table"}, 400)
+    try:
+        limit = min(max(inum(request.args, "limit", 25), 1), 200)
+        offset = max(inum(request.args, "offset", 0), 0)
+        columns = [row["name"] for row in connection.execute(f"PRAGMA table_info({table_name})")]
+        rows = connection.execute(f'Select * FROM "{table_name}" LIMIT ? OFFSET ?', (limit, offset)).fetchall()
+        count = connection.execute(f'Select COUNT(*) FROM "{table_name}"').fetchone()[0]
+        return J({"table": table_name, "columns": columns, "rows": [dict(row) for row in rows], "count": count})
+    finally:
+        connection.close()
+
+
+@bp.get("/api/warehouse/olap")
+def warehouse_olap():
+    connection = warehouse_connection()
+    operation = request.args.get("operation", "slice")
+    try:
+        if operation == "slice":
+            year = inum(request.args, "year", 2024)
+            rows = connection.execute("""
+                SELECT c.country_name, c.region, c.income_group,
+                       f.measure_value AS life_expectancy
+                FROM fact_health_indicator f
+                JOIN dim_country c USING (country_key)
+                JOIN dim_year y USING (year_key)
+                JOIN dim_indicator i USING (indicator_key)
+                WHERE y.calendar_year = ? AND i.indicator_code = 'SP.DYN.LE00.IN'
+                  AND f.observation_status = 'observed'
+                ORDER BY life_expectancy DESC LIMIT 25
+            """, (year,)).fetchall()
+            return J({"operation": "Slice", "title": f"Life expectancy by country, {year}", "rows": [dict(row) for row in rows]})
+        if operation == "rollup":
+            rows = connection.execute("""
+                SELECT c.income_group, y.decade, ROUND(AVG(f.measure_value), 2) AS average_pct
+                FROM fact_health_indicator f
+                JOIN dim_country c USING (country_key)
+                JOIN dim_year y USING (year_key)
+                JOIN dim_indicator i USING (indicator_key)
+                WHERE i.indicator_code = 'SH.STA.BASS.ZS'
+                  AND f.observation_status = 'observed'
+                GROUP BY c.income_group, y.decade
+                ORDER BY y.decade, c.income_group
+            """).fetchall()
+            return J({"operation": "Roll-up", "title": "Basic sanitation by income group and decade", "rows": [dict(row) for row in rows]})
+        if operation == "drilldown":
+            iso3 = request.args.get("iso3", "IND").upper()
+            rows = connection.execute("""
+                SELECT c.country_name, y.calendar_year, f.measure_value AS life_expectancy
+                FROM fact_health_indicator f
+                JOIN dim_country c USING (country_key)
+                JOIN dim_year y USING (year_key)
+                JOIN dim_indicator i USING (indicator_key)
+                WHERE c.iso3 = ? AND i.indicator_code = 'SP.DYN.LE00.IN'
+                  AND f.observation_status = 'observed'
+                ORDER BY y.calendar_year
+            """, (iso3,)).fetchall()
+            title = f"Life expectancy trend: {rows[0]['country_name'] if rows else iso3}"
+            return J({"operation": "Drill-down", "title": title, "rows": [dict(row) for row in rows]})
+        if operation == "dice":
+            iso3 = request.args.get("iso3", "IND").upper()
+            rows = connection.execute("""
+                SELECT c.country_name, y.calendar_year, i.indicator_name, f.measure_value, i.unit
+                FROM fact_health_indicator f
+                JOIN dim_country c USING (country_key)
+                JOIN dim_year y USING (year_key)
+                JOIN dim_indicator i USING (indicator_key)
+                WHERE c.iso3 = ? AND f.observation_status = 'observed'
+                  AND i.indicator_code IN ('SP.DYN.LE00.IN','SP.DYN.IMRT.IN','SP.POP.TOTL')
+                ORDER BY y.calendar_year DESC, i.indicator_name LIMIT 150
+            """, (iso3,)).fetchall()
+            return J({"operation": "Dice", "title": f"Selected measures for {iso3}", "rows": [dict(row) for row in rows]})
+        return J({"error": "Unknown OLAP operation"}, 400)
+    finally:
+        connection.close()
