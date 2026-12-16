@@ -84,20 +84,6 @@ PAGES.trees = root => {
           { type: 'scatter', mode: 'markers', name: 'training accuracy', x: rows.map(o => o.train), y: rows.map(o => o.model), marker: { symbol: 'circle-open', size: 11, color: rows.map(o => FC[o.family]), line: { width: 2, color: rows.map(o => FC[o.family]) } } },
           { type: 'scatter', mode: 'markers+text', name: 'test accuracy', x: rows.map(o => o.test), y: rows.map(o => o.model), text: rows.map(o => fmt(o.test)), textposition: 'middle left', textfont: { size: 13, color: INK2 }, marker: { size: 11, color: rows.map(o => FC[o.family]) } }],
           { xaxis: { title: { text: 'Accuracy' }, range: [.82, 1.0] }, margin: { l: 200 } });
-      } },
-      { label: 'Tuning', controls: [{ id: 'mode', label: 'Search strategy', type: 'seg', options: [['grid', 'Grid search (decision tree)'], ['random', 'Randomised search (random forest)']], value: 'grid' }],
-      render: async (v, el) => {
-        el.innerHTML = `<p class="sub" style="margin-bottom:12px">Hyper-parameters are chosen by cross-validation on whole held-out countries, never on the test set.</p><button class="btn primary" id="tn-go">Run search</button><div id="tn-out" style="margin-top:18px"></div>`;
-        $('#tn-go', el).onclick = async e => {
-          e.target.disabled = true; e.target.textContent = 'Searching'; const out = $('#tn-out', el); out.innerHTML = note('Running cross-validated search.');
-          try {
-            const r = await api('tune', { thr: v.thr, mode: v.mode }); const [h, hh] = pdiv();
-            out.innerHTML = stats(['Best parameters', `<span style="font-size:15px">${esc(JSON.stringify(r.best))}</span>`], ['Default model, test accuracy', fmt(r.default_acc)], ['Tuned model, test accuracy', fmt(r.tuned_acc), `${r.tuned_acc - r.default_acc >= 0 ? '+' : ''}${fmt(r.tuned_acc - r.default_acc)} vs default`, r.tuned_acc >= r.default_acc ? 'up' : 'down'])
-              + `<div style="margin-top:18px">${r.heat ? fig(hh, 'Cross-validated accuracy for every combination tried. The brightest cell is the winner.') : table([{ k: 'rank', label: 'Rank' }, { k: 'mean', label: 'CV accuracy', num: 1 }, { k: 'std', label: 'Std', num: 1 }, { k: 'params', label: 'Parameters' }], r.table, { max: ['mean'] })}</div>`;
-            if (r.heat) plot(h, [{ type: 'heatmap', x: r.heat.x.map(String), y: r.heat.y.map(String), z: r.heat.z, colorscale: SEQ, text: r.heat.z.map(row => row.map(z => z.toFixed(3))), texttemplate: '%{text}', colorbar: { thickness: 10, outlinewidth: 0, title: { text: 'CV accuracy' } } }], { xaxis: { title: { text: 'Minimum samples per leaf' }, type: 'category' }, yaxis: { title: { text: 'Maximum depth' }, type: 'category' } });
-          } catch (err) { out.innerHTML = note('Search failed: ' + esc(err.message), 'bad'); }
-          e.target.disabled = false; e.target.textContent = 'Run search';
-        };
       } }]
   });
 };

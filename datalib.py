@@ -14,6 +14,7 @@ DATA = ROOT / "data"
 RAW_STATIC = DATA / "sdg3_health_raw.csv"
 RAW_LIVE = DATA / "live_raw.csv"
 META_LIVE = DATA / "live_meta.json"
+EST_FILE = DATA / "un_wpp_estimates.csv"
 LAST_RUN = DATA / "last_run.json"
 
 BASE = "https://api.worldbank.org/v2"
@@ -145,6 +146,27 @@ def data_source_info():
 def reset_live():
     for p in (RAW_LIVE, META_LIVE):
         p.unlink(missing_ok=True)
+
+
+# ------------------------------------------------------------------ UN WPP estimates (years after the last World Bank observation)
+# World Bank publishes health outcomes 1-2 years late. For the years after its last observation we show the UN World Population Prospects
+# 2024 (medium variant) *estimates*, clearly labelled. They are modelled, not measured, so every model still trains on observed data only.
+EST_MAP = {"LEx": "life_expectancy", "IMR": "infant_mortality_per_1000", "CBR": "birth_rate_per_1000", "CDR": "death_rate_per_1000"}
+
+
+def build_estimates(wpp_csv, first_year, last_year=None):
+    """Extract the four outcome indicators for first_year..last_year from the WPP 'Demographic Indicators' CSV (Medium variant)."""
+    last_year = last_year or date.today().year
+    w = pd.read_csv(wpp_csv, low_memory=False, usecols=["ISO3_code", "Variant", "Time", *EST_MAP])
+    w = w[(w.Variant == "Medium") & w.ISO3_code.notna() & w.Time.between(first_year, last_year)]
+    out = w.rename(columns={"ISO3_code": "iso3", "Time": "year", **EST_MAP})[["iso3", "year", *EST_MAP.values()]]
+    out.to_csv(EST_FILE, index=False)
+    return out
+
+
+def load_estimates():
+    """UN estimates frame, or None when the file is absent."""
+    return pd.read_csv(EST_FILE) if EST_FILE.exists() else None
 
 
 # ------------------------------------------------------------------ cleaning + feature engineering

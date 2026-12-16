@@ -48,7 +48,12 @@ function plot(el, data, layout = {}, cfg = {}) {
   const hasTitle = !!(layout.title && layout.title.text);
   if (!layout.margin || layout.margin.t === undefined) L.margin.t = hasTitle ? 92 : 38;
   L.title = { ...L.title, y: .97, yanchor: 'top' };
-  return Plotly.react(el, data, L, { displayModeBar: false, responsive: true, ...cfg });
+  const out = Plotly.react(el, data, L, { displayModeBar: false, responsive: true, ...cfg });
+  if (!el._ro && window.ResizeObserver) {                                  // keep charts matched to their card (fixes clipped legends/axes after layout shifts)
+    let t; el._ro = new ResizeObserver(() => { clearTimeout(t); t = setTimeout(() => { if (el.offsetWidth) { try { Plotly.Plots.resize(el); } catch (e) { } } }, 60); });
+    el._ro.observe(el);
+  }
+  return out;
 }
 const byIncome = (rows, f) => INCOME_ORDER.map(g => ({ g, idx: rows.income.map((x, i) => x === g ? i : -1).filter(i => i >= 0) })).filter(o => o.idx.length).map(o => f(o.g, o.idx));
 

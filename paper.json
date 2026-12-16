@@ -2,10 +2,10 @@
   "title": "SDG-3 AIML Studio: an interactive machine-learning platform for Good Health and Well-being",
   "short_title": "SDG-3 AIML Studio",
   "authors": [
-    { "given": "Harshini Ramdas", "family": "Bhandary" },
-    { "given": "Parth Nandkishor", "family": "Shingane" },
-    { "given": "M S", "family": "Patil" },
-    { "given": "P", "family": "Wnakhede" }
+    { "given": "Harshini", "family": "Bhandary" },
+    { "given": "Parth", "family": "Shingane" },
+    { "given": "Madhura", "family": "Patil" },
+    { "given": "Parth", "family": "Wankhede" }
   ],
   "affiliation": "School of Computer Engineering",
   "course": "Artificial Intelligence and Machine Learning (2304322T)",

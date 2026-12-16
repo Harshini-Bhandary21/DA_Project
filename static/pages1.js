@@ -26,7 +26,7 @@ function initSatellite(el) {
 
 /* a small rotating globe coloured by life expectancy (drag it, or hover to pause) */
 async function initGlobe(el) {
-  const mp = await api('map', { indicator: 'life_expectancy', year: META.year_max });
+  const mp = await api('map', { indicator: 'life_expectancy', year: META.est_year_max || META.year_max });
   let lon = 25;
   await plot(el, [{ type: 'choropleth', locations: mp.iso3, z: mp.value, text: mp.country, colorscale: SEQ, showscale: false, marker: { line: { color: '#eff1ed', width: .4 } }, hovertemplate: '<b>%{text}</b><br>%{z:.1f} years<extra></extra>' }],
     { margin: { l: 0, r: 0, t: 0, b: 0 }, geo: { projection: { type: 'orthographic', rotation: { lon, lat: 12, roll: 0 } }, bgcolor: 'rgba(0,0,0,0)', showframe: false, showcoastlines: false, showland: true, landcolor: '#e3e7eb', showocean: true, oceancolor: '#e3e7eb', showcountries: false, showlakes: false,
@@ -52,9 +52,9 @@ PAGES.home = root => {
   root.innerHTML = headHTML({
     home: true, dark: 'dark', eyebrow: 'Sustainable Development Goal 3 · Good Health and Well-being',
     title: 'What can machine learning tell us about global health?',
-    lede: 'An interactive observatory that applies machine-learning and AI methods to 55 years of World Bank health data for 217 countries. Every figure is computed from the data when you open it.',
+    lede: 'An interactive observatory that applies machine-learning methods to 55 years of World Bank health data for 217 countries. Every figure is computed from the data when you open it.',
     art: '<div class="globebox"><svg class="heroecg" viewBox="0 0 600 120" preserveAspectRatio="none" aria-hidden="true"><path d="M0 60 H150 l14 -14 l14 14 H230 l12 8 l18 -58 l20 100 l16 -50 H350 l14 -18 l14 18 H600"/></svg><div id="hm-globe" class="globe"></div><div id="hm-sat" class="globe" hidden></div></div><div class="seg globeseg" id="hm-gseg"><button class="on" data-v="data">Life expectancy</button><button data-v="sat">Satellite</button></div><div class="credit" id="hm-gcr">Life expectancy, latest year. Hover a country, drag to rotate.</div>',
-    extra: `<div class="herobtns"><button class="btn primary" id="hb-ins">Explore insights</button><button class="btn" id="hb-met">Explore methods</button></div><div class="provenance"><span><b>Data</b> World Bank Open Data · ${m.year_min}-${m.year_max}</span><span><b>Live feeds</b> WHO · disease.sh · Open-Meteo</span><span><b>Status</b> ${fresh}</span></div>`
+    extra: `<div class="herobtns"><button class="btn primary" id="hb-ins">Explore insights</button><button class="btn" id="hb-met">Explore methods</button></div><div class="provenance"><span><b>Data</b> World Bank Open Data · ${m.year_min}-${m.year_max}${m.est_year_max > m.year_max ? ` · UN estimates ${m.year_max + 1}-${m.est_year_max}` : ''}</span><span><b>Live feeds</b> WHO · disease.sh · Open-Meteo</span><span><b>Status</b> ${fresh}</span></div>`
   }) + `
     <div class="stats float" id="hm-stats">${kpi('Countries', '<span data-c="' + m.countries + '">0</span>')}${kpi('Years of data', '<span data-c="' + (m.year_max - m.year_min + 1) + '">0</span>')}${kpi('Health indicators', '<span data-c="15">0</span>')}${kpi('Country-years analysed', '<span data-c="' + m.rows + '">0</span>')}</div>
     <div class="sechead" id="hm-ins"><div><h2 class="sec">The world through time</h2><p class="sec-sub">Choose an indicator and a year, or press play to watch it change from ${m.year_min} to ${m.year_max}. Darker means a higher value.</p></div><div class="row"><span class="yearbadge" id="hm-year">${m.year_max}</span><button class="btn primary" id="hm-play">Play time-lapse</button></div></div>
@@ -70,6 +70,9 @@ PAGES.home = root => {
     <h2 class="sec">What is inside</h2>
     <p class="sec-sub">Each module pairs one part of the syllabus with a question about health.</p>
     <div id="hm-mods"></div>
+    <h2 class="sec">Algorithms &amp; implementation</h2>
+    <p class="sec-sub">Every algorithm, library, and interactive control available across the four machine-learning labs.</p>
+    <div id="hm-algos"></div>
     <h2 class="sec">Data and models</h2>
     <div class="grid g2"><div class="card" id="hm-data"></div><div class="card" id="hm-bench"></div></div>
     <details style="margin-top:28px"><summary>Image credits</summary><div id="hm-credits" style="margin-top:12px"></div></details>`;
@@ -88,37 +91,39 @@ PAGES.home = root => {
   $('#hb-met').onclick = () => go('methods');
 
   /* --- map + wealth-and-longevity, with time-lapse --- */
-  const state = { ind: 'life_expectancy', year: m.year_max }; let playing = null, cache = null;
+  const YMAX = m.est_year_max || m.year_max, isEst = y => y > m.year_max;
+  const state = { ind: 'life_expectancy', year: YMAX }; let playing = null, cache = null;
   const drawMap = (mp, range) => plot('hm-map', [{ type: 'choropleth', locations: mp.iso3, z: mp.value, text: mp.country, colorscale: SEQ, zmin: range && range[0], zmax: range && range[1], marker: { line: { color: '#eff1ed', width: .5 } }, colorbar: { title: { text: nice(state.ind) }, thickness: 10, len: .7, outlinewidth: 0, tickfont: { size: 13 } }, hovertemplate: '<b>%{text}</b><br>%{z:.1f}<extra></extra>' }],
     { margin: { l: 0, r: 0, t: 6, b: 0 }, geo: { bgcolor: 'rgba(0,0,0,0)', showframe: false, showcoastlines: false, projection: { type: 'natural earth' }, landcolor: '#e3e7eb', showcountries: false, showlakes: false } });
   const drawPreston = (pm, y) => plot('hm-pre', INCOME_ORDER.map(g => { const ix = pm.income.map((x, i) => x === g ? i : -1).filter(i => i >= 0); return { type: 'scatter', mode: 'markers', name: g, x: ix.map(i => pm.gdp[i]), y: ix.map(i => pm.le[i]), text: ix.map(i => pm.country[i]), marker: { size: ix.map(i => Math.max(6, Math.sqrt(pm.pop[i] / 1e6) * 2.1)), color: INCOME[g], opacity: .72, line: { color: '#fff', width: .6 } }, hovertemplate: '<b>%{text}</b><br>GDP per person $%{x:,.0f}<br>life expectancy %{y:.1f}<extra></extra>' }; }),
     { title: `Wealth vs life expectancy, ${y} (bubble = population)`, xaxis: { type: 'log', range: [2.3, 5.25], title: { text: 'GDP per person, US$ (log scale)' } }, yaxis: { range: [20, 90], title: { text: '' } } });
-  const caption = (mp, y) => { const ok = mp.value.filter(x => x != null); if (!ok.length) return; $('#hm-cap').innerHTML = `${esc(nice(state.ind))}, ${y}. Highest: <b>${esc(mp.country[mp.value.indexOf(Math.max(...ok))])}</b> (${fmt(Math.max(...ok), 1)}); lowest: <b>${esc(mp.country[mp.value.indexOf(Math.min(...ok))])}</b> (${fmt(Math.min(...ok), 1)}). Countries without a reported value are left blank.`; };
-  const draw = async () => { const mp = await api('map', { indicator: state.ind, year: state.year }); drawMap(mp); caption(mp, state.year); drawPreston(mp, state.year); $('#hm-year').textContent = state.year; };
-  const incomeTrend = async () => { const gr = await api('group', { indicator: 'life_expectancy' }); plot('hm-inc', INCOME_ORDER.filter(g => gr[g]).map(g => ({ x: gr[g].year, y: gr[g].value, name: g, mode: 'lines', line: { width: 2.8, color: INCOME[g] } })), { title: 'Life expectancy by income group (years)' }); };
+  const caption = (mp, y) => { const ok = mp.value.filter(x => x != null); if (!ok.length) { $('#hm-cap').innerHTML = isEst(y) ? `No UN estimate exists for ${esc(nice(state.ind))} in ${y}. After ${m.year_max} only life expectancy, infant mortality, birth rate and death rate are estimated; move the year slider back to ${m.year_max} or earlier for the other indicators.` : ''; return; } $('#hm-cap').innerHTML = `${esc(nice(state.ind))}, ${y}. Highest: <b>${esc(mp.country[mp.value.indexOf(Math.max(...ok))])}</b> (${fmt(Math.max(...ok), 1)}); lowest: <b>${esc(mp.country[mp.value.indexOf(Math.min(...ok))])}</b> (${fmt(Math.min(...ok), 1)}). Countries without a reported value are left blank.${isEst(y) ? ` <b>${y} is a UN estimate</b> (World Population Prospects 2024, medium variant), not a measurement: the World Bank has published observed values only up to ${m.year_max}.` : ''}`; };
+  const draw = async () => { const mp = await api('map', { indicator: state.ind, year: state.year }); drawMap(mp); caption(mp, state.year); drawPreston(mp, state.year); $('#hm-year').textContent = state.year + (isEst(state.year) ? ' · UN estimate' : ''); };
+  const incomeTrend = async () => { const gr = await api('group', { indicator: 'life_expectancy' }); plot('hm-inc', INCOME_ORDER.filter(g => gr[g]).flatMap(g => { const o = gr[g], ix = o.year.map((_, i) => i), ob = ix.filter(i => !o.estimate[i]), es = ix.filter(i => o.estimate[i] || i === ob[ob.length - 1] && o.estimate[i + 1]); return [{ x: ob.map(i => o.year[i]), y: ob.map(i => o.value[i]), name: g, legendgroup: g, mode: 'lines', line: { width: 2.8, color: INCOME[g] } }, ...(es.length > 1 ? [{ x: es.map(i => o.year[i]), y: es.map(i => o.value[i]), name: g + ' (UN estimate)', legendgroup: g, showlegend: false, mode: 'lines', line: { width: 2.8, color: INCOME[g], dash: 'dot' } }] : [])]; }), { title: `Life expectancy by income group (years)${m.est_year_max > m.year_max ? '<br><sub>dotted = UN estimate after ' + m.year_max + '</sub>' : ''}` }); };
   const slider = () => $('#hm-ctl input[type=range]'), setSlider = y => { const r = slider(); r.value = y; $('#hm-ctl output').textContent = y; };
   const stop = () => { clearInterval(playing); playing = null; $('#hm-play').textContent = 'Play time-lapse'; };
   const play = async () => {
     if (playing) return stop();
     const btn = $('#hm-play'); btn.textContent = 'Loading'; btn.disabled = true;
-    const years = Array.from({ length: m.year_max - m.year_min + 1 }, (_, i) => m.year_min + i);
+    const years = Array.from({ length: YMAX - m.year_min + 1 }, (_, i) => m.year_min + i);
     cache = await Promise.all(years.map(y => api('map', { indicator: state.ind, year: y })));
-    const all = cache.flatMap(c => c.value.filter(v => v != null)), range = [Math.min(...all), Math.max(...all)];
+    const all = cache.flatMap(c => c.value.filter(v => v != null)); if (!all.length) { stop(); btn.disabled = false; return; }
+    const _r = null, range = [Math.min(...all), Math.max(...all)];
     btn.disabled = false; btn.textContent = 'Pause';
-    let i = state.year >= m.year_max ? 0 : years.indexOf(state.year);
+    let i = state.year >= YMAX ? 0 : years.indexOf(state.year);
     playing = setInterval(() => {
       if (!$('#page-home').classList.contains('on')) return stop();
-      const y = years[i], mp = cache[i]; state.year = y; setSlider(y); $('#hm-year').textContent = y; drawMap(mp, range); drawPreston(mp, y); caption(mp, y);
+      const y = years[i], mp = cache[i]; state.year = y; setSlider(y); $('#hm-year').textContent = y + (isEst(y) ? ' · UN estimate' : ''); drawMap(mp, range); drawPreston(mp, y); caption(mp, y);
       if (++i >= years.length) stop();
     }, 330);
   };
-  controls($('#hm-ctl'), [{ id: 'ind', label: 'Indicator', type: 'select', options: pickOpts(m.indicators, nice), value: 'life_expectancy' }, { id: 'year', label: 'Year', type: 'range', min: m.year_min, max: m.year_max, value: m.year_max }], v => { if (playing) stop(); Object.assign(state, v); draw(); }, 'slim');
+  controls($('#hm-ctl'), [{ id: 'ind', label: 'Indicator', type: 'select', options: pickOpts(m.indicators, nice), value: 'life_expectancy' }, { id: 'year', label: 'Year', type: 'range', min: m.year_min, max: YMAX, value: YMAX }], v => { if (playing) stop(); Object.assign(state, v); draw(); }, 'slim');
   $('#hm-play').onclick = play; draw(); incomeTrend();
 
   /* --- photo cards: every figure beside a photo is a measured value --- */
-  const cards = [['immunisation', 'measles_immunization_pct', 'Measles immunisation', 'Share of children protected', v => v.toFixed(0) + '%', 'expert', 'An infant receives an oral vaccine at an immunisation clinic in Pokhara, Nepal.', 'Where coverage is low, the expert system flags an immunisation gap.'],
+  const cards = [['immunisation', 'measles_immunization_pct', 'Measles immunisation', 'Share of children protected', v => v.toFixed(0) + '%', 'disc', 'An infant receives an oral vaccine at an immunisation clinic in Pokhara, Nepal.', 'Discovery clustering groups countries with similar immunisation and health profiles.'],
     ['newborn-clinic', 'infant_mortality_per_1000', 'Infant mortality', 'Deaths per 1,000 live births', v => v.toFixed(1), 'reg', 'A mother and her newborn at a clinic in Ramtha, Jordan.', 'The outcome the regression lab learns to predict.'],
-    ['handwashing', 'basic_sanitation_pct', 'Basic sanitation', 'Share of people with access', v => v.toFixed(0) + '%', 'search', 'Schoolchildren washing their hands in the Philippines.', 'Sanitation is one lever in the budget-allocation search.'],
+    ['handwashing', 'basic_sanitation_pct', 'Basic sanitation', 'Share of people with access', v => v.toFixed(0) + '%', 'clf', 'Schoolchildren washing their hands in the Philippines.', 'Sanitation is a key feature in the classification lab.'],
     ['health-worker', 'physicians_per_1000', 'Physicians', 'Doctors per 1,000 people', v => v.toFixed(1), 'trees', 'A community health worker on a home visit in Brazil.', 'After wealth, physicians are the strongest signal in the decision tree.']];
   api('focus').then(f => {
     $('#hm-photos').innerHTML = cards.map(([img, col, title, unit, fm, go_, alt, hook]) => { const d = f[col]; return `<article class="photo" data-go="${go_}" tabindex="0"><div class="ph"><img decoding="async" src="/static/img/${img}.jpg" alt="${esc(alt)}"><div class="ov"><div class="u">${title}</div>${d ? `<div class="big">${fm(d.low)} <span>to</span> ${fm(d.high)}</div><div class="sm">${unit}, low- to high-income, ${d.year}</div>` : ''}</div></div><div class="pb"><p>${hook}</p><div class="cr">Photo: ${credit(img)}</div></div></article>`; }).join('');
@@ -128,13 +133,22 @@ PAGES.home = root => {
   /* --- module guide --- */
   const mods = [['reg', 'Machine learning', 'Regression', 'Predict life expectancy from spending, sanitation and wealth, and see the fitted line, curve or shrinkage.'], ['clf', 'Machine learning', 'Classification', 'Decide whether a country-year reaches a life-expectancy target: Naive Bayes, logistic regression, KNN.'],
     ['trees', 'Machine learning', 'Trees & Ensembles', 'Follow a country down a decision tree, draw an SVM margin, compare a tree with a forest.'], ['disc', 'Machine learning', 'Discovery', 'Group countries without labels, find outliers such as wars and epidemics, mine if-then rules.'],
-    ['search', 'Artificial intelligence', 'Search', 'A*, BFS and DFS on a supply route; budget allocation; vaccination scheduling; minimax.'], ['expert', 'Artificial intelligence', 'Expert system', 'Rule-based reasoning that explains each recommendation, and a chatbot over the data.'],
     ['live', 'Live data', 'Live Pulse', 'WHO, World Bank, COVID-19 and air-quality feeds for any country, right now.'], ['fund', 'Live data', 'Fund Impact', 'A PayPal sandbox donation with a modelled, illustrative estimate of life-years gained.']];
-  $('#hm-mods').innerHTML = ['Machine learning', 'Artificial intelligence', 'Live data'].map(g => `<div class="labgroup">${g}</div><div class="labs">${mods.filter(x => x[1] === g).map(x => `<div class="lab module" data-go="${x[0]}" tabindex="0"><div class="ti">${ico(x[0])}</div><div class="t">${x[2]}</div><div class="d">${x[3]}</div><div class="go">Open &rarr;</div></div>`).join('')}</div>`).join('');
+  $('#hm-mods').innerHTML = ['Machine learning', 'Live data'].map(g => `<div class="labgroup">${g}</div><div class="labs">${mods.filter(x => x[1] === g).map(x => `<div class="lab module" data-go="${x[0]}" tabindex="0"><div class="ti">${ico(x[0])}</div><div class="t">${x[2]}</div><div class="d">${x[3]}</div><div class="go">Open &rarr;</div></div>`).join('')}</div>`).join('');
   $$('.lab', root).forEach(c => { c.onclick = () => go(c.dataset.go); c.onkeydown = e => { if (e.key === 'Enter') go(c.dataset.go); }; });
+  $('#hm-algos').innerHTML = table(
+    [{ k: 'w', label: 'Lab', f: v => v }, { k: 'a', label: 'Family & algorithms' }, { k: 'd', label: 'Implementation & interactive settings' }],
+    [
+      { w: '<a href="#reg" data-go="reg">Regression &rarr;</a>', a: 'Linear, polynomial, Ridge, Lasso, Elastic Net, KNN and decision-tree regression', d: 'scikit-learn; standardised inputs; penalty strength, polynomial degree, k and depth are interactive' },
+      { w: '<a href="#clf" data-go="clf">Classification &rarr;</a>', a: 'Gaussian Naive Bayes, logistic regression (L2), KNN classifier', d: 'scikit-learn; standardised inputs; C and k interactive; decision threshold adjustable' },
+      { w: '<a href="#trees" data-go="trees">Trees &amp; Ensembles &rarr;</a>', a: 'Decision tree, SVM, bagging, random forest, AdaBoost, gradient boosting, voting, stacking', d: 'scikit-learn; Gini or entropy; cost-complexity pruning; SVM fitted on a 2,000-row subsample for speed; grid and randomised search' },
+      { w: '<a href="#disc" data-go="disc">Discovery &rarr;</a>', a: 'K-means, hierarchical, DBSCAN, PCA, LDA, Isolation Forest, Apriori', d: 'scikit-learn, SciPy and mlxtend; features standardised; Apriori on low/mid/high terciles' }
+    ]
+  );
+  $$('#hm-algos [data-go]', root).forEach(a => a.onclick = e => { e.preventDefault(); go(a.dataset.go); });
 
   /* --- data freshness + benchmark --- */
-  $('#hm-data').innerHTML = `<h3>Data freshness</h3><p class="sub" style="margin:4px 0 10px">Source: World Bank Open Data API. The site updates its stored copy automatically when it is more than ${m.auto_sync || 24} hours old.</p>
+  $('#hm-data').innerHTML = `<h3>Data freshness</h3><p class="sub" style="margin:4px 0 10px">Source: World Bank Open Data API (observed values to ${m.year_max}); for ${m.year_max + 1}-${m.est_year_max || m.year_max} the Overview shows UN World Population Prospects 2024 estimates (life expectancy, infant mortality, birth and death rates), labelled as estimates and never used to train a model. The site updates its stored copy automatically when it is more than ${m.auto_sync || 24} hours old.</p>
     <p>${m.live ? `Live copy downloaded <b>${esc(s.fetched_at || '')}</b>.` : 'Currently showing the stored snapshot.'}</p>
     <div class="row" style="margin-top:12px"><button class="btn primary" id="rf-go">Update from World Bank</button><button class="btn" id="rf-reset" ${m.live ? '' : 'disabled'}>Use stored snapshot</button></div>
     <div class="progress" id="rf-bar" style="display:none"><i></i></div><p class="sub" id="rf-msg"></p>`;

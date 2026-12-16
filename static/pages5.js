@@ -15,7 +15,7 @@ PAGES.methods = async root => {
     <div class="toc" style="margin-top:26px">${sections.map(([id, t], i) => `<a href="#" data-jump="${id}">${i + 1}. ${t}</a>`).join('')}</div>
 
     <h2 class="sec" id="m-sum">1. Summary</h2>
-    <div class="abstract"><b>Data.</b> ${m.rows.toLocaleString()} country-year observations for ${m.countries} countries (${m.year_min}-${m.year_max}) from the World Bank Open Data API, covering ${m.indicators.length} health, demographic and economic indicators.
+    <div class="abstract"><b>Data.</b> ${m.rows.toLocaleString()} country-year observations for ${m.countries} countries (${m.year_min}-${m.year_max}) from the World Bank Open Data API (plus UN World Population Prospects estimates for ${m.year_max + 1}-${m.est_year_max || m.year_max}, shown on the Overview only), covering ${m.indicators.length} health, demographic and economic indicators.
       <b>Task.</b> Predict life expectancy at birth (regression) and whether it reaches 70 years (classification) from ten indicators that governments measure and influence.
       <b>Evaluation.</b> Five-fold cross-validation in which whole countries are held out, with trivial baselines.
       <b>Results.</b> A random forest explains R&sup2; = ${pm(rf.r2_mean, rf.r2_sd)} of the variance (ridge regression ${pm(rd.r2_mean, rd.r2_sd)}; mean baseline ${(+mb.r2_mean).toFixed(2)}), and gradient boosting classifies ${pct(gb.acc_mean)} of unseen country-years correctly (majority-class baseline ${pct(bl.acc_mean)}). All figures on this site are computed from these data when a page is opened.</div>
@@ -28,6 +28,7 @@ PAGES.methods = async root => {
     <p class="sub" style="margin-bottom:10px">As stated on each provider's pages when checked on 19 November 2026. Check the current terms before reusing any of these data.</p>
     ${table([{ k: 's', label: 'Source' }, { k: 'u', label: 'Used for' }, { k: 'l', label: 'Licence / terms' }, { k: 'n', label: 'Attribution and notes' }], [
       { s: 'World Bank Open Data', u: 'All historical indicators and every model', l: 'CC BY 4.0 (the default for datasets produced by the World Bank; individual datasets can differ and are labelled on their metadata pages)', n: 'Credit the World Bank and indicate any changes. Series are modelled estimates that are revised over time.' },
+      { s: 'UN World Population Prospects 2024', u: 'Overview map, time-lapse and income chart: estimates for the years after the last World Bank observation (life expectancy, infant mortality, birth and death rates)', l: 'CC BY 3.0 IGO', n: 'Modelled demographic estimates (medium variant), not measurements. Shown labelled as estimates and never used to train or evaluate a model.' },
       { s: 'WHO Global Health Observatory', u: 'Live Pulse: life expectancy at birth, as an independent second source', l: 'WHO data terms of use. The pages checked name no Creative Commons licence for data; use is for public-health purposes, not for promoting a commercial enterprise, and the data may not be sold', n: 'WHO suggests citing: WHO, title of dataset, year, date of access, and acknowledging the countries that supplied the underlying data.' },
       { s: 'Open-Meteo', u: 'Live Pulse: air quality and weather at the capital', l: 'Free API for non-commercial use; data under CC BY 4.0. Public research and educational use count as non-commercial', n: 'Credit Open-Meteo. Values are model estimates for one point (the capital), not national averages.' },
       { s: 'disease.sh', u: 'Live Pulse: COVID-19 counts, flags, population', l: 'API terms of use; the code is GPL-3.0. Data are aggregated from Johns Hopkins CSSE, Worldometers and national sources, whose own licences were not verified here', n: 'Used for illustration only. Check the upstream terms before using these counts in a publication.' },
@@ -57,9 +58,7 @@ PAGES.methods = async root => {
       { a: 'Linear, polynomial, Ridge, Lasso, Elastic Net, KNN and decision-tree regression', d: 'scikit-learn; standardised inputs; penalty strength, polynomial degree, k and depth are interactive', w: 'Regression' },
       { a: 'Gaussian Naive Bayes, logistic regression (L2), KNN classifier', d: 'scikit-learn; standardised inputs; C and k interactive; decision threshold adjustable', w: 'Classification' },
       { a: 'Decision tree, SVM, bagging, random forest, AdaBoost, gradient boosting, voting, stacking', d: 'scikit-learn; Gini or entropy; cost-complexity pruning; SVM fitted on a 2,000-row subsample for speed; grid and randomised search', w: 'Trees & Ensembles' },
-      { a: 'K-means, hierarchical, DBSCAN, PCA, LDA, Isolation Forest, Apriori', d: 'scikit-learn, SciPy and mlxtend; features standardised; Apriori on low/mid/high terciles', w: 'Discovery' },
-      { a: 'BFS, DFS, depth-limited, iterative deepening, bidirectional, uniform-cost, greedy, A*, hill climbing, CSP, minimax with alpha-beta', d: 'Implemented from scratch in Python', w: 'Search' },
-      { a: 'Forward and backward chaining over first-order-logic rules', d: 'Hand-written knowledge base with adjustable thresholds', w: 'Expert system' }])}
+      { a: 'K-means, hierarchical, DBSCAN, PCA, LDA, Isolation Forest, Apriori', d: 'scikit-learn, SciPy and mlxtend; features standardised; Apriori on low/mid/high terciles', w: 'Discovery' }])}
 
     <h2 class="sec" id="m-res">6. Results</h2>
     <p class="sec-sub">${m.cv.folds}-fold cross-validation with whole countries held out; mean ± standard deviation across folds. Single hold-out numbers shown inside the labs differ slightly from these means.</p>

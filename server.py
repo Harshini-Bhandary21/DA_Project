@@ -43,12 +43,17 @@ def index():
 
 
 # ======================================================================== meta / overview
+def _est_year_max(df):
+    est = core.load_estimates()
+    return int(max(est.year.max(), df.year.max())) if est is not None and len(est) else int(df.year.max())
+
+
 @app.get("/api/meta")
 def meta():
     df = df_now()
     last = df[df.year == df.year.max()]
     prev = df[df.year == df.year.max() - 10]
-    return J({"source": core.data_source_info(), "rows": len(df), "countries": df.country.nunique(), "year_min": int(df.year.min()), "year_max": int(df.year.max()),
+    return J({"source": core.data_source_info(), "rows": len(df), "countries": df.country.nunique(), "year_min": int(df.year.min()), "year_max": int(df.year.max()), "est_year_max": _est_year_max(df), "est_indicators": list(core.EST_MAP.values()),
               "mean_le": last.life_expectancy.mean(), "mean_le_delta": last.life_expectancy.mean() - prev.life_expectancy.mean(),
               "country_list": sorted(df.country.unique()), "iso": dict(zip(df.country, df.iso3)), "regions": sorted(df.region.unique()), "features": core.NICE, "feature_keys": core.FEATURES,
               "indicators": [c for c in core.NICE if c in df.columns], "last_run": json.loads(core.LAST_RUN.read_text()) if core.LAST_RUN.exists() else None,
@@ -181,9 +186,25 @@ def warehouse_olap():
 def map_api():
     df, q = df_now(), request.args
     ind, year = snum(q, "indicator", "life_expectancy"), inum(q, "year", int(df.year.max()))
+    if year > int(df.year.max()):          # after the last observation: UN WPP estimates, labelled as such
+        return J(_estimate_map(df, ind, year))
     s = df[df.year == year]
     return J({"iso3": s.iso3, "country": s.country, "value": s[ind], "income": s.income_group, "region": s.region, "gdp": s.gdp_per_capita_usd,
-              "pop": s.population, "le": s.life_expectancy})
+              "pop": s.population, "le": s.life_expectancy, "estimate": False})
+
+
+def _estimate_map(df, ind, year):
+    """Map data for a year beyond the observed data. Only the four UN outcome indicators exist; wealth and population come from each
+    country's latest observed row so the wealth-vs-life-expectancy bubbles still draw."""
+    est = core.load_estimates()
+    base = df[df.year == df.year.max()].set_index("iso3")
+    e = est[est.year == year].set_index("iso3") if est is not None else None
+    if e is None or e.empty or ind not in e.columns:
+        return {"iso3": [], "country": [], "value": [], "income": [], "region": [], "gdp": [], "pop": [], "le": [], "estimate": True, "available": False}
+    e = e[e.index.isin(base.index)]
+    b = base.loc[e.index]
+    return {"iso3": e.index, "country": b.country, "value": e[ind], "income": b.income_group, "region": b.region, "gdp": b.gdp_per_capita_usd,
+            "pop": b.population, "le": e.life_expectancy, "estimate": True, "available": True}
 
 
 @app.get("/api/trend")
@@ -200,7 +221,15 @@ def group_api():
     df, q = df_now(), request.args
     ind = snum(q, "indicator", "life_expectancy")
     g = df.groupby(["income_group", "year"])[ind].mean().reset_index()
-    return J({k: {"year": v.year, "value": v[ind]} for k, v in g.groupby("income_group")})
+    g["estimate"] = False
+    est = core.load_estimates()
+    if est is not None and ind in est.columns:      # UN estimates after the last observation, averaged over the same countries
+        base = df[df.year == df.year.max()].set_index("iso3").income_group
+        e = est[est.year > df.year.max()].assign(income_group=lambda t: t.iso3.map(base)).dropna(subset=["income_group", ind])
+        ge = e.groupby(["income_group", "year"])[ind].mean().reset_index()
+        ge["estimate"] = True
+        g = pd.concat([g, ge], ignore_index=True)
+    return J({k: {"year": v.year, "value": v[ind], "estimate": v.estimate} for k, v in g.groupby("income_group")})
 
 
 @app.get("/api/focus")
